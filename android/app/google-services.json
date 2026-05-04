@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "809792429706",
+    "project_id": "indobluesea-73d20",
+    "storage_bucket": "indobluesea-73d20.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:809792429706:android:0eea51831de73e91efd773",
+        "android_client_info": {
+          "package_name": "com.indobluesea_demo"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyBBcvIFizcfiCNHnLLNjh8nOF-nE1cXWK8"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
