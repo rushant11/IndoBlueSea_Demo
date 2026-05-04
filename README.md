@@ -1,97 +1,127 @@
-This is a new [**React Native**](https://reactnative.dev) project, bootstrapped using [`@react-native-community/cli`](https://github.com/react-native-community/cli).
+# IndoBlueSea Demo — Listing feed (React Native + Firestore)
 
-# Getting Started
+Single-screen app: a **Firestore-backed listing feed** with filters, server count, and paged loads. Stack: **React Native 0.85**, **React Native Firebase** (`@react-native-firebase/app`, `@react-native-firebase/firestore`) for native Firestore access.
 
-> **Note**: Make sure you have completed the [Set Up Your Environment](https://reactnative.dev/docs/set-up-your-environment) guide before proceeding.
+## Repository (GitHub)
 
-## Step 1: Start Metro
+**https://github.com/rushant11/IndoBlueSea_Demo**
 
-First, you will need to run **Metro**, the JavaScript build tool for React Native.
+Clone:
 
-To start the Metro dev server, run the following command from the root of your React Native project:
+```bash
+git clone https://github.com/rushant11/IndoBlueSea_Demo.git
+cd IndoBlueSea_Demo
+```
 
-```sh
-# Using npm
-npm start
+---
 
-# OR using Yarn
+## What was built (spec checklist)
+
+| Requirement | Implementation |
+|---------------|----------------|
+| Cards: title, category, area, posted date | `ListingCard` + `mapListingDoc` in `listingsFirestore.ts` |
+| Filter by **category and area together** | `baseListingQuery`: optional `where('category'…)` and `where('area'…)` plus `orderBy('postedDate','desc')` |
+| Newest first | `orderBy('postedDate', 'desc')` on every query shape |
+| Count for current filters **without reading every doc** | Server-side **count aggregation**: `query.count().get()` on the same filter/order shape as the list (see below) |
+| **6** per page + **Load more** | `LISTINGS_PAGE_SIZE = 6`; `limit(6)` + `startAfter(lastSnapshot)` |
+| Filters change → list resets from start | `useListingsFeed`: `useEffect` on `[category, area]` calls `resetAndLoadFirstPage`; `generationRef` ignores stale async results |
+| Loading + empty | Initial spinner, count pill states, empty copy, error + Retry |
+
+---
+
+## How Firestore is structured
+
+- **Collection:** top-level `listings`.
+- **Documents:** arbitrary IDs (seed uses auto-ids).
+- **Fields (expected by the app):**
+
+  | Field | Type | Notes |
+  |-------|------|--------|
+  | `title` | string | Shown on card |
+  | `category` | string | Filter + chip |
+  | `area` | string | Filter + chip |
+  | `postedDate` | timestamp | Sort key; should exist on every doc used in the feed |
+
+- **Queries** (all include `orderBy('postedDate', 'desc')`):
+
+  1. No filters → order only.  
+  2. Category only → `where('category', '==', …)`.  
+  3. Area only → `where('area', '==', …)`.  
+  4. Both → both equality filters + order.
+
+- **Composite indexes:** Firestore requires composite indexes for combined `where` + `orderBy` on different fields. Create/deploy indexes for:
+
+  - `category` ↑ + `postedDate` ↓  
+  - `area` ↑ + `postedDate` ↓  
+  - `category` ↑ + `area` ↑ + `postedDate` ↓  
+
+  If an index is missing, the client error usually includes a **Console URL** to create it. You can also maintain them in `firestore.indexes.json` and deploy with Firebase CLI (`firestore:indexes`).
+
+- **Seed data:** `yarn seed:listings` (Admin SDK) writes 52 sample docs. Requires a service account JSON (see **Scripts**).
+
+---
+
+## Why `getDocs` instead of `onSnapshot`
+
+The product behavior is **pull-based**: load once, reload when filters change, append when the user taps **Load more**.
+
+- **`getDocs`** fits that: each interaction is an explicit read; pagination uses a **cursor** (`startAfter` with the last `QueryDocumentSnapshot`); no listener lifecycle, reconnect merging, or duplicate suppression logic.
+- **`onSnapshot`** is the right tool when the UI must **live-update** from remote changes without user action. That would mean extra complexity (listener per query shape, resubscribe on filter change, handling partial updates) and **ongoing read billing** for a screen that the spec models as discrete fetches.
+
+So: **`getDocs` for the listing pages**; count uses a separate one-shot aggregation (below), not a full collection scan.
+
+---
+
+## How the count works without over-fetching
+
+The UI needs a total like **“14 results”** for the **same filters** as the list, without downloading 14 full documents.
+
+- The **list** uses `getDocs` on `query(baseQuery, …, limit(6))` (and `startAfter` + `limit(6)` for later pages), so each request returns at most **6 document payloads**.
+- The **total** uses Firestore’s **count aggregation** on the **unlimited** filter query (same `where` / `orderBy` as the feed, **no** `limit`): in code this is `baseListingQuery(category, area).count().get()` (React Native Firebase’s API for a server-side count). The SDK talks to the backend aggregation path; you get a **count number**, not an array of docs.
+
+So: **two parallel calls** on filter reset (`Promise.all` in `useListingsFeed`) — count aggregation + first page `getDocs` — same query shape, different execution (aggregate vs limited documents).
+
+---
+
+## Data layer layout (where to look)
+
+| Path | Role |
+|------|------|
+| `src/features/listings/services/listingsFirestore.ts` | `baseListingQuery`, `fetchListingsCount`, `fetchListingsPage`, `mapListingDoc` |
+| `src/features/listings/hooks/useListingsFeed.ts` | Filter state, pagination cursor, loading/error, reset-on-filter |
+| `src/features/listings/constants.ts` | `LISTINGS_COLLECTION`, `LISTINGS_PAGE_SIZE`, filter option lists |
+| `src/features/listings/types.ts` | `Listing`, `ListingFilterOption` |
+| `src/config/firebaseApp.ts` | `isFirebaseConfigured()` from `google-services.json` (Android) |
+
+UI wiring: `ListingsFeedScreen.tsx`, `FilterSelect.tsx`, `ListingCard.tsx` (minimal; logic stays in hook + service).
+
+---
+
+## Run locally
+
+```bash
+yarn install
 yarn start
+yarn android   # or yarn ios (add GoogleService-Info.plist for iOS)
 ```
 
-## Step 2: Build and run your app
+Android uses **`android/app/google-services.json`**. This repo uses **manual Gradle linking** for React Native Firebase on Android (`react-native.config.js`, `android/settings.gradle`, `MainApplication.kt`). After native changes, prefer a clean reinstall: `yarn android:fresh` (uninstalls the app, Gradle clean, reinstall) or `yarn android:clean && yarn android`.
 
-With Metro running, open a new terminal window/pane from the root of your React Native project, and use one of the following commands to build and run your Android or iOS app:
+---
 
-### Android
+## Scripts
 
-```sh
-# Using npm
-npm run android
+| Command | Purpose |
+|---------|---------|
+| `yarn seed:listings` | Seeds `listings` via **Firebase Admin**. Needs `scripts/seed-service-account.json` or `GOOGLE_APPLICATION_CREDENTIALS` / `FIREBASE_SERVICE_ACCOUNT_PATH`. |
+| `yarn deploy:firestore` | Deploys Firestore rules/indexes if `firebase.json` / `.firebaserc` are configured for your project. |
 
-# OR using Yarn
-yarn android
+---
+
+## Tests
+
+```bash
+yarn test
 ```
 
-### iOS
-
-For iOS, remember to install CocoaPods dependencies (this only needs to be run on first clone or after updating native deps).
-
-The first time you create a new project, run the Ruby bundler to install CocoaPods itself:
-
-```sh
-bundle install
-```
-
-Then, and every time you update your native dependencies, run:
-
-```sh
-bundle exec pod install
-```
-
-For more information, please visit [CocoaPods Getting Started guide](https://guides.cocoapods.org/using/getting-started.html).
-
-```sh
-# Using npm
-npm run ios
-
-# OR using Yarn
-yarn ios
-```
-
-If everything is set up correctly, you should see your new app running in the Android Emulator, iOS Simulator, or your connected device.
-
-This is one way to run your app — you can also build it directly from Android Studio or Xcode.
-
-## Step 3: Modify your app
-
-Now that you have successfully run the app, let's make changes!
-
-Open `App.tsx` in your text editor of choice and make some changes. When you save, your app will automatically update and reflect these changes — this is powered by [Fast Refresh](https://reactnative.dev/docs/fast-refresh).
-
-When you want to forcefully reload, for example to reset the state of your app, you can perform a full reload:
-
-- **Android**: Press the <kbd>R</kbd> key twice or select **"Reload"** from the **Dev Menu**, accessed via <kbd>Ctrl</kbd> + <kbd>M</kbd> (Windows/Linux) or <kbd>Cmd ⌘</kbd> + <kbd>M</kbd> (macOS).
-- **iOS**: Press <kbd>R</kbd> in iOS Simulator.
-
-## Congratulations! :tada:
-
-You've successfully run and modified your React Native App. :partying_face:
-
-### Now what?
-
-- If you want to add this new React Native code to an existing application, check out the [Integration guide](https://reactnative.dev/docs/integration-with-existing-apps).
-- If you're curious to learn more about React Native, check out the [docs](https://reactnative.dev/docs/getting-started).
-
-# Troubleshooting
-
-If you're having issues getting the above steps to work, see the [Troubleshooting](https://reactnative.dev/docs/troubleshooting) page.
-
-# Learn More
-
-To learn more about React Native, take a look at the following resources:
-
-- [React Native Website](https://reactnative.dev) - learn more about React Native.
-- [Getting Started](https://reactnative.dev/docs/environment-setup) - an **overview** of React Native and how setup your environment.
-- [Learn the Basics](https://reactnative.dev/docs/getting-started) - a **guided tour** of the React Native **basics**.
-- [Blog](https://reactnative.dev/blog) - read the latest official React Native **Blog** posts.
-- [`@facebook/react-native`](https://github.com/facebook/react-native) - the Open Source; GitHub **repository** for React Native.
+`App.test.tsx` mocks the feed screen so Jest does not need native Firebase modules.
